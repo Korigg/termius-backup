@@ -30,11 +30,19 @@ go install github.com/jimmyalcala/termius-backup@latest
 tb                            # Backup (auto-named file)
 tb my-hosts.tbk               # Backup to specific file
 tb restore my-hosts.tbk       # Restore from backup
+tb restore --profile stable my-hosts.tbk  # Restore to standard Termius on Windows
 tb list my-hosts.tbk          # Show backup contents
 tb update                     # Update tb to latest version
 tb --version                  # Show version
 tb help                       # Show help
 ```
+
+On Windows, `tb` automatically uses the Termius Beta profile when its data folder and
+Windows Credential Manager key are available. Otherwise, it uses the standard Termius
+profile. If Beta is the only profile folder, it is also selected for restores. The
+selected profile is shown during backup and recorded in the `.tbk` metadata; `tb list`
+displays it for new backups. Use `--profile stable` or `--profile beta` to explicitly
+select a profile for backup or restore.
 
 ### Example: sync between two machines
 

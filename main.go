@@ -22,10 +22,11 @@ const (
 
 // BackupMetadata stores information about the backup
 type BackupMetadata struct {
-	Version   string    `json:"version"`
-	CreatedAt time.Time `json:"created_at"`
-	Hostname  string    `json:"hostname"`
-	LocalKey  string    `json:"local_key"`
+	Version        string    `json:"version"`
+	CreatedAt      time.Time `json:"created_at"`
+	Hostname       string    `json:"hostname"`
+	LocalKey       string    `json:"local_key"`
+	TermiusProfile string    `json:"termius_profile,omitempty"`
 }
 
 func fatalf(format string, args ...interface{}) {
@@ -50,6 +51,8 @@ func backup(outPath string) {
 	if _, err := os.Stat(dataDir); os.IsNotExist(err) {
 		fatalf("Termius data directory not found: %s", dataDir)
 	}
+	profileName := filepath.Base(dataDir)
+	fmt.Printf("Backing up Termius profile: %s\n", profileName)
 
 	localKey, err := getKeychainKey()
 	if err != nil {
@@ -78,10 +81,11 @@ func backup(outPath string) {
 
 	hostname, _ := os.Hostname()
 	meta := BackupMetadata{
-		Version:   version,
-		CreatedAt: time.Now(),
-		Hostname:  hostname,
-		LocalKey:  localKey,
+		Version:        version,
+		CreatedAt:      time.Now(),
+		Hostname:       hostname,
+		LocalKey:       localKey,
+		TermiusProfile: profileName,
 	}
 	metaJSON, _ := json.MarshalIndent(meta, "", "  ")
 	writeToTar(tw, "metadata.json", metaJSON)
@@ -147,6 +151,7 @@ func restore(inPath string) {
 	}
 
 	dataDir := getTermiusDataDir()
+	profileName := filepath.Base(dataDir)
 
 	f, err := os.Open(inPath)
 	if err != nil {
@@ -193,7 +198,8 @@ func restore(inPath string) {
 	}
 
 	fmt.Printf("Restoring backup from %s (created %s)\n", meta.Hostname, meta.CreatedAt.Format("2006-01-02 15:04"))
-	fmt.Printf("This will overwrite your current Termius data. Continue? [y/N]: ")
+	fmt.Printf("Target Termius profile: %s\n", profileName)
+	fmt.Printf("This will overwrite that profile's data. Continue? [y/N]: ")
 	var answer string
 	fmt.Scanln(&answer)
 	if strings.ToLower(answer) != "y" {
@@ -224,7 +230,7 @@ func restore(inPath string) {
 		restored++
 	}
 
-	fmt.Printf("Restored %d files. You can now open Termius.\n", restored)
+	fmt.Printf("Restored %d files. You can now open %s.\n", restored, profileName)
 }
 
 // list shows what's in a backup file
@@ -260,6 +266,11 @@ func list(inPath string) {
 			fmt.Printf("Backup version: %s\n", meta.Version)
 			fmt.Printf("Created: %s\n", meta.CreatedAt.Format("2006-01-02 15:04:05"))
 			fmt.Printf("Hostname: %s\n", meta.Hostname)
+			if meta.TermiusProfile == "" {
+				fmt.Println("Termius profile: not recorded")
+			} else {
+				fmt.Printf("Termius profile: %s\n", meta.TermiusProfile)
+			}
 			fmt.Println("---")
 		} else {
 			fmt.Printf("  %s (%d bytes)\n", header.Name, len(data))
@@ -375,6 +386,7 @@ Usage:
   tb                        Backup to auto-named file
   tb <output-file>          Backup to specific file
   tb restore <backup-file>  Restore from a backup
+  tb restore --profile stable <backup-file>
   tb list <backup-file>     Show backup contents
   tb update                 Update tb to latest version
   tb help                   Show this help
@@ -388,38 +400,105 @@ Examples:
   tb                              # Backup to auto-named file
   tb my-hosts.tbk                 # Backup to specific file
   tb restore my-hosts.tbk         # Restore from backup
+  tb restore --profile stable my-hosts.tbk
   tb list my-hosts.tbk            # Show backup contents
 `, appName, version)
 }
 
+func parseProfileArgs(args []string) ([]string, string, error) {
+	filtered := make([]string, 0, len(args))
+	profile := ""
+	profileSet := false
+
+	setProfile := func(value string) error {
+		if profileSet {
+			return fmt.Errorf("--profile may only be specified once")
+		}
+		if value == "" {
+			return fmt.Errorf("--profile requires a value (stable or beta)")
+		}
+		profile = value
+		profileSet = true
+		return nil
+	}
+
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--profile":
+			if i+1 >= len(args) {
+				return nil, "", fmt.Errorf("--profile requires a value (stable or beta)")
+			}
+			if err := setProfile(args[i+1]); err != nil {
+				return nil, "", err
+			}
+			i++
+		case strings.HasPrefix(args[i], "--profile="):
+			if err := setProfile(strings.TrimPrefix(args[i], "--profile=")); err != nil {
+				return nil, "", err
+			}
+		default:
+			filtered = append(filtered, args[i])
+		}
+	}
+	return filtered, profile, nil
+}
+
+func configureTermiusProfile(profile string) {
+	if profile == "" {
+		return
+	}
+	if err := setTermiusProfile(profile); err != nil {
+		fatalf("%v", err)
+	}
+}
+
 func main() {
-	if len(os.Args) < 2 {
+	args, profile, err := parseProfileArgs(os.Args[1:])
+	if err != nil {
+		fatalf("%v", err)
+	}
+	if len(args) < 1 {
+		configureTermiusProfile(profile)
 		// No args = backup with auto-named file
 		backup("")
 		return
 	}
 
-	switch os.Args[1] {
+	switch args[0] {
 	case "restore", "r":
-		if len(os.Args) < 3 {
+		configureTermiusProfile(profile)
+		if len(args) < 2 {
 			fmt.Println("Usage: tb restore <backup-file>")
 			os.Exit(1)
 		}
-		restore(os.Args[2])
+		restore(args[1])
 	case "list", "l":
-		if len(os.Args) < 3 {
+		if profile != "" {
+			fatalf("--profile can only be used with backup or restore")
+		}
+		if len(args) < 2 {
 			fmt.Println("Usage: tb list <backup-file>")
 			os.Exit(1)
 		}
-		list(os.Args[2])
+		list(args[1])
 	case "update":
+		if profile != "" {
+			fatalf("--profile can only be used with backup or restore")
+		}
 		selfUpdate()
 	case "version", "-v", "--version":
+		if profile != "" {
+			fatalf("--profile can only be used with backup or restore")
+		}
 		fmt.Printf("tb v%s\n", version)
 	case "help", "-h", "--help":
+		if profile != "" {
+			fatalf("--profile can only be used with backup or restore")
+		}
 		printUsage()
 	default:
+		configureTermiusProfile(profile)
 		// Treat argument as output filename for backup
-		backup(os.Args[1])
+		backup(args[0])
 	}
 }

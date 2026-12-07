@@ -18,6 +18,13 @@ func getTermiusDataDir() string {
 	return filepath.Join(home, "Library", "Application Support", "Termius")
 }
 
+func setTermiusProfile(name string) error {
+	if strings.EqualFold(name, "stable") || strings.EqualFold(name, "termius") {
+		return nil
+	}
+	return fmt.Errorf("Termius profile %q is only supported on Windows", name)
+}
+
 func getKeychainKey() (string, error) {
 	cmd := exec.Command("security", "find-generic-password", "-s", "Termius", "-a", "localKey", "-w")
 	out, err := cmd.Output()

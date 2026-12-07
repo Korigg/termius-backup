@@ -24,6 +24,13 @@ func getTermiusDataDir() string {
 	return filepath.Join(configDir, "Termius")
 }
 
+func setTermiusProfile(name string) error {
+	if strings.EqualFold(name, "stable") || strings.EqualFold(name, "termius") {
+		return nil
+	}
+	return fmt.Errorf("Termius profile %q is only supported on Windows", name)
+}
+
 func getKeychainKey() (string, error) {
 	// Try secret-tool (GNOME Keyring / libsecret) first
 	cmd := exec.Command("secret-tool", "lookup", "service", "Termius", "account", "localKey")

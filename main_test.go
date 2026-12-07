@@ -15,10 +15,11 @@ import (
 
 func TestBackupMetadataJSON(t *testing.T) {
 	meta := BackupMetadata{
-		Version:   "1.0.0",
-		CreatedAt: time.Date(2026, 3, 28, 12, 0, 0, 0, time.UTC),
-		Hostname:  "test-host",
-		LocalKey:  "test-key-abc123",
+		Version:        "1.0.0",
+		CreatedAt:      time.Date(2026, 3, 28, 12, 0, 0, 0, time.UTC),
+		Hostname:       "test-host",
+		LocalKey:       "test-key-abc123",
+		TermiusProfile: "Termius Beta",
 	}
 
 	data, err := json.Marshal(meta)
@@ -39,6 +40,9 @@ func TestBackupMetadataJSON(t *testing.T) {
 	}
 	if decoded.LocalKey != meta.LocalKey {
 		t.Errorf("localkey: got %q, want %q", decoded.LocalKey, meta.LocalKey)
+	}
+	if decoded.TermiusProfile != meta.TermiusProfile {
+		t.Errorf("termius_profile: got %q, want %q", decoded.TermiusProfile, meta.TermiusProfile)
 	}
 	if !decoded.CreatedAt.Equal(meta.CreatedAt) {
 		t.Errorf("created_at: got %v, want %v", decoded.CreatedAt, meta.CreatedAt)
@@ -97,6 +101,57 @@ func TestBackupExtension(t *testing.T) {
 	}
 }
 
+func TestParseProfileArgs(t *testing.T) {
+	tests := []struct {
+		name        string
+		args        []string
+		wantArgs    []string
+		wantProfile string
+		wantErr     bool
+	}{
+		{
+			name:        "profile after command",
+			args:        []string{"restore", "--profile", "stable", "backup.tbk"},
+			wantArgs:    []string{"restore", "backup.tbk"},
+			wantProfile: "stable",
+		},
+		{
+			name:        "profile with equals",
+			args:        []string{"--profile=beta", "backup.tbk"},
+			wantArgs:    []string{"backup.tbk"},
+			wantProfile: "beta",
+		},
+		{
+			name:    "missing profile value",
+			args:    []string{"restore", "--profile"},
+			wantErr: true,
+		},
+		{
+			name:    "duplicate profile",
+			args:    []string{"--profile", "stable", "--profile=beta"},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotArgs, gotProfile, err := parseProfileArgs(tt.args)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("parseProfileArgs() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if strings.Join(gotArgs, " ") != strings.Join(tt.wantArgs, " ") {
+				t.Errorf("args = %v, want %v", gotArgs, tt.wantArgs)
+			}
+			if gotProfile != tt.wantProfile {
+				t.Errorf("profile = %q, want %q", gotProfile, tt.wantProfile)
+			}
+		})
+	}
+}
+
 // createFakeTermiusData creates a temporary directory structure
 // that mimics Termius data for testing backup/restore.
 func createFakeTermiusData(t *testing.T) string {
@@ -115,12 +170,12 @@ func createFakeTermiusData(t *testing.T) string {
 	}
 
 	files := map[string]string{
-		filepath.Join("Local Storage", "leveldb", "CURRENT"):                    "MANIFEST-000001\n",
-		filepath.Join("Local Storage", "leveldb", "MANIFEST-000001"):            "fake-manifest-data",
-		filepath.Join("Local Storage", "leveldb", "000001.ldb"):                 "fake-leveldb-data",
-		filepath.Join("IndexedDB", "file__0.indexeddb.leveldb", "CURRENT"):      "MANIFEST-000001\n",
+		filepath.Join("Local Storage", "leveldb", "CURRENT"):                       "MANIFEST-000001\n",
+		filepath.Join("Local Storage", "leveldb", "MANIFEST-000001"):               "fake-manifest-data",
+		filepath.Join("Local Storage", "leveldb", "000001.ldb"):                    "fake-leveldb-data",
+		filepath.Join("IndexedDB", "file__0.indexeddb.leveldb", "CURRENT"):         "MANIFEST-000001\n",
 		filepath.Join("IndexedDB", "file__0.indexeddb.leveldb", "MANIFEST-000001"): "fake-idb-manifest",
-		filepath.Join("IndexedDB", "file__0.indexeddb.leveldb", "000001.ldb"):   "fake-idb-data-hosts",
+		filepath.Join("IndexedDB", "file__0.indexeddb.leveldb", "000001.ldb"):      "fake-idb-data-hosts",
 		"window-state.json": `{"x":0,"y":0}`,
 		"Preferences":       `{"test":true}`,
 	}
@@ -144,10 +199,11 @@ func createTestBackup(t *testing.T) []byte {
 	tw := tar.NewWriter(gw)
 
 	meta := BackupMetadata{
-		Version:   version,
-		CreatedAt: time.Now(),
-		Hostname:  "test-machine",
-		LocalKey:  "fake-key-for-testing",
+		Version:        version,
+		CreatedAt:      time.Now(),
+		Hostname:       "test-machine",
+		LocalKey:       "fake-key-for-testing",
+		TermiusProfile: "Termius Beta",
 	}
 	metaJSON, _ := json.MarshalIndent(meta, "", "  ")
 	writeToTar(tw, "metadata.json", metaJSON)
@@ -218,6 +274,9 @@ func TestBackupFileFormat(t *testing.T) {
 			}
 			if meta.LocalKey != "fake-key-for-testing" {
 				t.Errorf("localkey: got %q, want %q", meta.LocalKey, "fake-key-for-testing")
+			}
+			if meta.TermiusProfile != "Termius Beta" {
+				t.Errorf("termius_profile: got %q, want %q", meta.TermiusProfile, "Termius Beta")
 			}
 		} else {
 			fileCount++
@@ -318,5 +377,37 @@ func TestListOutput(t *testing.T) {
 	}
 	if len(entries) != 9 { // metadata + 8 files
 		t.Errorf("entry count: got %d, want 9", len(entries))
+	}
+}
+
+func TestListDisplaysTermiusProfile(t *testing.T) {
+	tmpFile := filepath.Join(t.TempDir(), "test.tbk")
+	if err := os.WriteFile(tmpFile, createTestBackup(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = writer
+	defer func() {
+		os.Stdout = oldStdout
+		reader.Close()
+	}()
+
+	list(tmpFile)
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = oldStdout
+
+	output, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(output), "Termius profile: Termius Beta") {
+		t.Errorf("list output does not show Termius profile: %s", output)
 	}
 }
